@@ -41,20 +41,29 @@ function sharp(g){let t=0,n=0;for(let y=1;y<SH-1;y++)for(let x=1;x<SW-1;x++){con
 let held=0,gone=0,best=null,bestSp=0,shotG=null;
 function frame(){const c=document.createElement('canvas');c.width=video.videoWidth;c.height=video.videoHeight;c.getContext('2d').drawImage(video,0,0);return c}
 function reset(){held=0;still=0;best=null;bestSp=0}
+// 紙らしさ：枠を12マスに分け、「白地に細い線や文字がある」マスを数える。無地の壁・天井・顔は数に入りにくい
+const IW=320,IH=200,inkC=document.createElement('canvas');inkC.width=IW;inkC.height=IH;const ix=inkC.getContext('2d',{willReadFrequently:true});
+function inkTiles(){const w=video.videoWidth,h=video.videoHeight;ix.drawImage(video,w*.1,h*.1,w*.8,h*.8,0,0,IW,IH);
+  const d=ix.getImageData(0,0,IW,IH).data,g=new Float32Array(IW*IH);for(let k=0;k<g.length;k++)g[k]=d[k*4]*.3+d[k*4+1]*.59+d[k*4+2]*.11;
+  let n=0;for(let ty=0;ty<3;ty++)for(let tx=0;tx<4;tx++){const v=[];for(let y=ty*66+1;y<ty*66+65;y++)for(let x=tx*80+1;x<tx*80+79;x++)v.push(g[y*IW+x]);
+    const paper=v.slice().sort((a,b)=>a-b)[Math.floor(v.length*.75)];if(paper<110)continue;
+    let ink=0,flat=0,i=0;for(let y=ty*66+1;y<ty*66+65;y++)for(let x=tx*80+1;x<tx*80+79;x++,i++){const k=y*IW+x,c=g[k];
+      if(c>paper-30)flat++;else if(Math.max(g[k-2]||0,g[k+2]||0,g[k-2*IW]||0,g[k+2*IW]||0)>c+25)ink++}
+    if(ink/v.length>.025&&flat/v.length>.6)n++}
+  return n}
 function tick(){
   if(!stream||!video.videoWidth||Date.now()<starting)return;
   const g=grab();if(!bg){bg=g;prev=g;say('枠の中にカルテをかざしてください');return}
   const away=diff(g,bg),move=diff(g,prev),sp=sharp(g);prev=g;
-  let white=0;for(let k=0;k<g.length;k++)if(g[k]>140)white++;white/=g.length;
-  const seen=((away>18&&white>.3)||white>.5)&&sp>=5;
-  $('info').textContent='映像 '+video.videoWidth+'×'+video.videoHeight+'　｜　変化 '+away.toFixed(0)+'（18超）＋白さ '+Math.round(white*100)+'%（30超）／くっきり '+sp.toFixed(0)+'（5以上）／動き '+move.toFixed(0)+'（14以下で静止）';
+  const tiles=inkTiles(),seen=away>18&&tiles>=8;
+  $('info').textContent='映像 '+video.videoWidth+'×'+video.videoHeight+'｜紙らしいマス '+tiles+'/12（8以上）'+(tiles>=8?'○':'×')+'　変化 '+away.toFixed(0)+'（18超）'+(away>18?'○':'×')+'　動き '+move.toFixed(0)+'';
   if(!seen){reset();if(++gone>=3)armed=true;if(armed)say('枠の中にカルテをかざしてください');return}
   gone=0;
   if(!armed){if(shotG&&diff(g,shotG)>30)armed=true;return}
   held++;still=move<=14?still+1:0;
   if(sp>bestSp){bestSp=sp;best=frame()}
   say('読み取り中 '+'●'.repeat(Math.min(10,held)));
-  if(still>=3)shoot(frame(),g);else if(held>=10)shoot(best,g)}
+  if(still>=4)shoot(frame(),g);else if(held>=10)shoot(best,g)}
 function shoot(c,g){if(!video.videoWidth)return;c=c||frame();shotG=g||grab();
   $('shot').src=c.toDataURL('image/jpeg',.92);$('size').textContent=c.width+'×'+c.height+'　'+(facing==='user'?'インカメ':'背面カメラ');
   $('shotbox').style.display='block';armed=false;gone=0;reset();say('撮影しました（紙をどけると、次が撮れます）')}
