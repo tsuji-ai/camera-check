@@ -10,7 +10,7 @@ body{font-family:-apple-system,"Hiragino Kaku Gothic ProN",sans-serif;margin:0;p
 button{font-size:18px;padding:12px 18px;margin:4px;border:2px solid #111;border-radius:10px;background:#fff;color:#111}
 .view{position:relative;max-width:720px;margin:8px auto;background:#000;border-radius:12px;overflow:hidden}
 video{display:block;width:100%}
-.guide{position:absolute;inset:10%;border:4px dashed #fff;border-radius:10px;pointer-events:none}
+.over{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
 #msg{font-size:22px;font-weight:700;margin:6px}
 #info{font-size:13px;color:#444}
 #shotbox{display:none}
@@ -21,62 +21,83 @@ video{display:block;width:100%}
 <p><b>カルテの写り確認</b>　写真はこの画面に出るだけです。送らず、保存もしません。<br>本物のお客様のカルテは使わず、見本の数字を書いた紙で試してください。</p>
 <p><button id="start">カメラをつなぎ直す</button><button id="flip">背面カメラに切替</button><button id="now">今すぐ撮る</button></p>
 <div id="msg">カメラの使用を許可してください</div>
-<div class="view"><video id="video" autoplay muted playsinline></video><div class="guide"></div></div>
+<div class="view"><video id="video" autoplay muted playsinline></video></div>
 <div id="info"></div>
 <div id="shotbox"><p><b>撮れた写真</b>（写真を押すと拡大。数字が読めるか見てください）<br><span id="size"></span></p>
 <div id="scroll"><img id="shot" alt="撮れた写真"></div></div>
 <script>
 const $=id=>document.getElementById(id),video=$('video');
-const SW=120,SH=80,work=document.createElement('canvas');work.width=SW;work.height=SH;
-const wx=work.getContext('2d',{willReadFrequently:true});
-let facing='user',stream=null,bg=null,prev=null,still=0,armed=true,starting=0;
-const say=t=>$('msg').textContent=t;
-function grab(){const w=video.videoWidth,h=video.videoHeight;wx.drawImage(video,w*.1,h*.1,w*.8,h*.8,0,0,SW,SH);
-  const d=wx.getImageData(0,0,SW,SH).data,g=new Float32Array(SW*SH);
-  for(let k=0;k<g.length;k++)g[k]=d[k*4]*.3+d[k*4+1]*.59+d[k*4+2]*.11;return g}
-const diff=(a,b)=>{let t=0;for(let k=0;k<a.length;k++)t+=Math.abs(a[k]-b[k]);return t/a.length};
-function sharp(g){let t=0,n=0;for(let y=1;y<SH-1;y++)for(let x=1;x<SW-1;x++){const k=y*SW+x;
-  t+=Math.abs(4*g[k]-g[k-1]-g[k+1]-g[k-SW]-g[k+SW]);n++}return t/n}
-// 押さずに撮る：紙らしい物が見えて、ほぼ止まれば撮る。揺れていても2秒見えていれば一番くっきりした1枚を使う
-let held=0,gone=0,best=null,bestSp=0,shotG=null;
+const say=t=>$('msg').textContent=t,info=t=>$('info').textContent=t,active=()=>true;
+function onShot(c){$('shot').src=c.toDataURL('image/jpeg',.92);$('size').textContent=c.width+'×'+c.height+'　'+(facing==='user'?'インカメ':'背面カメラ');$('shotbox').style.display='block';say('撮影しました（いったん下げると、次が撮れます）')}
+// 四角い紙を探して、押さずに撮る。pages 側で video / say / info / onShot(canvas) を用意して使う
+function findPaper(g,W,H){
+  const N=W*H;
+  const morph=(src,pick)=>{const t=new Float32Array(N),o=new Float32Array(N);
+    for(let y=0;y<H;y++)for(let x=0;x<W;x++){let v=src[y*W+x];for(let d=-2;d<=2;d++){const xx=x+d;if(xx>=0&&xx<W)v=pick(v,src[y*W+xx])}t[y*W+x]=v}
+    for(let y=0;y<H;y++)for(let x=0;x<W;x++){let v=t[y*W+x];for(let d=-2;d<=2;d++){const yy=y+d;if(yy>=0&&yy<H)v=pick(v,t[yy*W+x])}o[y*W+x]=v}
+    return o};
+  const closed=morph(morph(g,Math.max),Math.min); // 細い線や文字を消して、紙を一枚の面にする
+  const lab=new Int32Array(N),st=new Int32Array(N);let id=0,near={rect:0,ink:0};
+  for(const cut of [999,14])for(const T of [110,130,150,170,185,200,210,220,230]){ // まず素直に切り、駄目なら紙の縁の段差でも切る
+    const on=k=>closed[k]>T&&Math.abs(closed[k+1]-closed[k-1])+Math.abs(closed[k+W]-closed[k-W])<=cut;const seen=new Uint8Array(N);
+    for(let s0=0;s0<N;s0++){
+      if(seen[s0]||!on(s0))continue;
+      let sp=0,n=0,x0=W,x1=0,y0=H,y1=0;const px=[];st[sp++]=s0;seen[s0]=1;id++;
+      while(sp){const k=st[--sp],x=k%W,y=k/W|0;lab[k]=id;n++;px.push(k);
+        if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;
+        for(const j of [x>0?k-1:-1,x<W-1?k+1:-1,y>0?k-W:-1,y<H-1?k+W:-1])if(j>=0&&!seen[j]&&on(j)){seen[j]=1;st[sp++]=j}}
+      if(n<N*.08||n>N*.85)continue;
+      if(x0<=1||y0<=1||x1>=W-2||y1>=H-2)continue; // 画面の端まで続くもの（服・壁）は紙ではない
+      const bw=x1-x0+3,bh=y1-y0+3,out=new Uint8Array(bw*bh),q=[0];out[0]=1; // 中の穴を埋める
+      const inC=(bx,by)=>{const x=x0-1+bx,y=y0-1+by;return lab[y*W+x]===id};
+      while(q.length){const k=q.pop(),bx=k%bw,by=k/bw|0;
+        for(const [ax,ay] of [[bx-1,by],[bx+1,by],[bx,by-1],[bx,by+1]])if(ax>=0&&ay>=0&&ax<bw&&ay<bh&&!out[ay*bw+ax]&&!inC(ax,ay)){out[ay*bw+ax]=1;q.push(ay*bw+ax)}}
+      let area=0,ink=0;const edge=[];
+      for(let by=1;by<bh-1;by++)for(let bx=1;bx<bw-1;bx++){const i=by*bw+bx;if(out[i])continue;area++;
+        const k=(y0-1+by)*W+(x0-1+bx);if(g[k]<closed[k]-30)ink++;
+        if(out[i-1]||out[i+1]||out[i-bw]||out[i+bw])edge.push([x0-1+bx,y0-1+by])}
+      let best=null;
+      for(let a=-44;a<=44;a+=4){const c=Math.cos(a*Math.PI/180),s=Math.sin(a*Math.PI/180);let u0=1e9,u1=-1e9,v0=1e9,v1=-1e9;
+        for(const [x,y] of edge){const u=x*c+y*s,v=y*c-x*s;if(u<u0)u0=u;if(u>u1)u1=u;if(v<v0)v0=v;if(v>v1)v1=v}
+        const A=(u1-u0+1)*(v1-v0+1);if(!best||A<best.A)best={A,c,s,u0,u1,v0,v1}}
+      const rect=area/best.A,du=best.u1-best.u0,dv=best.v1-best.v0,asp=Math.max(du,dv)/Math.max(1,Math.min(du,dv)),inkr=ink/area;
+      if(rect>near.rect)near={rect,ink:inkr};
+      if(rect>=.84&&asp>=1.1&&asp<=2.1&&inkr>=.02){
+        const P=(u,v)=>[u*best.c-v*best.s,u*best.s+v*best.c];
+        return {found:true,rect,ink:inkr,area,cx:(x0+x1)/2,cy:(y0+y1)/2,
+          corners:[P(best.u0,best.v0),P(best.u1,best.v0),P(best.u1,best.v1),P(best.u0,best.v1)]}}
+    }
+  }
+  return {found:false,...near};
+}
+const work=document.createElement('canvas'),wx=work.getContext('2d',{willReadFrequently:true});
+const overlay=document.createElement('canvas');overlay.className='over';
+let stream=null,facing='user',armed=true,held=0,still=0,gone=0,last=null,starting=0;
 function frame(){const c=document.createElement('canvas');c.width=video.videoWidth;c.height=video.videoHeight;c.getContext('2d').drawImage(video,0,0);return c}
-function reset(){held=0;still=0;best=null;bestSp=0}
-// 紙らしさ：枠を12マスに分け、「白地に細い線や文字がある」マスを数える。無地の壁・天井・顔は数に入りにくい
-const IW=320,IH=200,inkC=document.createElement('canvas');inkC.width=IW;inkC.height=IH;const ix=inkC.getContext('2d',{willReadFrequently:true});
-function inkTiles(){const w=video.videoWidth,h=video.videoHeight;ix.drawImage(video,w*.1,h*.1,w*.8,h*.8,0,0,IW,IH);
-  const d=ix.getImageData(0,0,IW,IH).data,g=new Float32Array(IW*IH);for(let k=0;k<g.length;k++)g[k]=d[k*4]*.3+d[k*4+1]*.59+d[k*4+2]*.11;
-  let n=0;for(let ty=0;ty<3;ty++)for(let tx=0;tx<4;tx++){const v=[];for(let y=ty*66+1;y<ty*66+65;y++)for(let x=tx*80+1;x<tx*80+79;x++)v.push(g[y*IW+x]);
-    const paper=v.slice().sort((a,b)=>a-b)[Math.floor(v.length*.75)];if(paper<110)continue;
-    let ink=0,flat=0,i=0;for(let y=ty*66+1;y<ty*66+65;y++)for(let x=tx*80+1;x<tx*80+79;x++,i++){const k=y*IW+x,c=g[k];
-      if(c>paper-30)flat++;else if(Math.max(g[k-2]||0,g[k+2]||0,g[k-2*IW]||0,g[k+2*IW]||0)>c+25)ink++}
-    if(ink/v.length>.025&&flat/v.length>.6)n++}
-  return n}
+function shoot(){if(!video.videoWidth)return;armed=false;held=0;still=0;last=null;gone=0;onShot(frame())}
 function tick(){
-  if(!stream||!video.videoWidth||Date.now()<starting)return;
-  const g=grab();if(!bg){bg=g;prev=g;say('枠の中にカルテをかざしてください');return}
-  const away=diff(g,bg),move=diff(g,prev),sp=sharp(g);prev=g;
-  const tiles=inkTiles(),seen=away>18&&tiles>=8;
-  $('info').textContent='映像 '+video.videoWidth+'×'+video.videoHeight+'｜紙らしいマス '+tiles+'/12（8以上）'+(tiles>=8?'○':'×')+'　変化 '+away.toFixed(0)+'（18超）'+(away>18?'○':'×')+'　動き '+move.toFixed(0)+'';
-  if(!seen){reset();if(++gone>=3)armed=true;if(armed)say('枠の中にカルテをかざしてください');return}
-  gone=0;
-  if(!armed){if(shotG&&diff(g,shotG)>30)armed=true;return}
-  held++;still=move<=14?still+1:0;
-  if(sp>bestSp){bestSp=sp;best=frame()}
+  if(!stream||!video.videoWidth||Date.now()<starting||!video.isConnected||!active())return;
+  const vw=video.videoWidth,vh=video.videoHeight,k=320/Math.max(vw,vh),W=Math.round(vw*k),H=Math.round(vh*k);
+  if(work.width!==W||work.height!==H){work.width=W;work.height=H;overlay.width=W;overlay.height=H}
+  wx.drawImage(video,0,0,W,H);const d=wx.getImageData(0,0,W,H).data,g=new Float32Array(W*H);
+  for(let i=0;i<g.length;i++)g[i]=d[i*4]*.3+d[i*4+1]*.59+d[i*4+2]*.11;
+  const p=findPaper(g,W,H),o=overlay.getContext('2d');o.clearRect(0,0,W,H);
+  info('映像 '+vw+'×'+vh+'｜四角い紙 '+(p.found?'○':'×')+'　四角さ '+Math.round(p.rect*100)+'（84以上）　文字 '+(p.ink*100).toFixed(1)+'（2以上）');
+  if(!p.found){held=0;still=0;last=null;if(++gone>=3)armed=true;if(armed)say('カルテの四隅が映るように、かざしてください');return}
+  gone=0;o.strokeStyle='#3f3';o.lineWidth=4;o.beginPath();p.corners.forEach(([x,y],i)=>i?o.lineTo(x,y):o.moveTo(x,y));o.closePath();o.stroke();
+  if(!armed){say('撮影しました（いったん下げると、次が撮れます）');return}
+  held++;still=last&&Math.hypot(p.cx-last.cx,p.cy-last.cy)<8&&Math.abs(p.area/last.area-1)<.15?still+1:0;last=p;
   say('読み取り中 '+'●'.repeat(Math.min(10,held)));
-  if(still>=4)shoot(frame(),g);else if(held>=10)shoot(best,g)}
-function shoot(c,g){if(!video.videoWidth)return;c=c||frame();shotG=g||grab();
-  $('shot').src=c.toDataURL('image/jpeg',.92);$('size').textContent=c.width+'×'+c.height+'　'+(facing==='user'?'インカメ':'背面カメラ');
-  $('shotbox').style.display='block';armed=false;gone=0;reset();say('撮影しました（紙をどけると、次が撮れます）')}
+  if(still>=4||held>=12)shoot()}
 async function start(){
   try{if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:3840},height:{ideal:2160}},audio:false});
-    video.srcObject=stream;video.style.transform=facing==='user'?'scaleX(-1)':'none';await video.play();
-    bg=null;armed=true;still=0;starting=Date.now()+1500;say('準備中。まだ紙をかざさないでください')}
+    video.srcObject=stream;video.style.transform=overlay.style.transform=facing==='user'?'scaleX(-1)':'none';await video.play();
+    armed=true;held=0;still=0;starting=Date.now()+800;say('準備中')}
   catch(e){say('カメラを使えません（'+e.name+'）。カメラの許可を確かめてください')}}
+video.after(overlay);
 $('start').onclick=start;
 $('flip').onclick=()=>{facing=facing==='user'?'environment':'user';$('flip').textContent=facing==='user'?'背面カメラに切替':'インカメに切替';start()};
-$('now').onclick=()=>shoot();
-start();
-$('scroll').onclick=()=>$('scroll').classList.toggle('zoom');
-setInterval(tick,200);
+$('now').onclick=shoot;
+start();setInterval(tick,200);
 </script></body></html>
