@@ -19,8 +19,8 @@ video{display:block;width:100%}
 #scroll.zoom #shot{width:250%}
 </style></head><body>
 <p><b>カルテの写り確認</b>　写真はこの画面に出るだけです。送らず、保存もしません。<br>本物のお客様のカルテは使わず、見本の数字を書いた紙で試してください。</p>
-<p><button id="start">カメラを始める</button><button id="flip">背面カメラに切替</button><button id="now">今すぐ撮る</button></p>
-<div id="msg">「カメラを始める」を押してください</div>
+<p><button id="start">カメラをつなぎ直す</button><button id="flip">背面カメラに切替</button><button id="now">今すぐ撮る</button></p>
+<div id="msg">カメラの使用を許可してください</div>
 <div class="view"><video id="video" autoplay muted playsinline></video><div class="guide"></div></div>
 <div id="info"></div>
 <div id="shotbox"><p><b>撮れた写真</b>（写真を押すと拡大。数字が読めるか見てください）<br><span id="size"></span></p>
@@ -37,21 +37,27 @@ function grab(){const w=video.videoWidth,h=video.videoHeight;wx.drawImage(video,
 const diff=(a,b)=>{let t=0;for(let k=0;k<a.length;k++)t+=Math.abs(a[k]-b[k]);return t/a.length};
 function sharp(g){let t=0,n=0;for(let y=1;y<SH-1;y++)for(let x=1;x<SW-1;x++){const k=y*SW+x;
   t+=Math.abs(4*g[k]-g[k-1]-g[k+1]-g[k-SW]-g[k+SW]);n++}return t/n}
+// 押さずに撮る：紙らしい物が見えて、ほぼ止まれば撮る。揺れていても2秒見えていれば一番くっきりした1枚を使う
+let held=0,gone=0,best=null,bestSp=0,shotG=null;
+function frame(){const c=document.createElement('canvas');c.width=video.videoWidth;c.height=video.videoHeight;c.getContext('2d').drawImage(video,0,0);return c}
+function reset(){held=0;still=0;best=null;bestSp=0}
 function tick(){
   if(!stream||!video.videoWidth||Date.now()<starting)return;
   const g=grab();if(!bg){bg=g;prev=g;say('枠の中にカルテをかざしてください');return}
   const away=diff(g,bg),move=diff(g,prev),sp=sharp(g);prev=g;
-  $('info').textContent='カメラの映像 '+video.videoWidth+'×'+video.videoHeight+'　｜　調整用の数値：変化 '+away.toFixed(0)+'（18超で紙あり）／動き '+move.toFixed(0)+'（6以下で静止）／くっきり '+sp.toFixed(0)+'（8以上でピント）';
-  if(away<=18){armed=true;still=0;say('枠の中にカルテをかざしてください');return}
-  if(!armed)return;
-  if(move>6){still=0;say('そのまま、止めてください…');return}
-  if(sp<8){still=0;say('ピントが合いません。少し離してください');return}
-  say('読み取り中 '+'●'.repeat(++still));
-  if(still>=5)shoot()}
-function shoot(){if(!video.videoWidth)return;
-  const c=document.createElement('canvas');c.width=video.videoWidth;c.height=video.videoHeight;c.getContext('2d').drawImage(video,0,0);
+  let white=0;for(let k=0;k<g.length;k++)if(g[k]>140)white++;white/=g.length;
+  const seen=((away>18&&white>.3)||white>.5)&&sp>=5;
+  $('info').textContent='映像 '+video.videoWidth+'×'+video.videoHeight+'　｜　変化 '+away.toFixed(0)+'（18超）＋白さ '+Math.round(white*100)+'%（30超）／くっきり '+sp.toFixed(0)+'（5以上）／動き '+move.toFixed(0)+'（14以下で静止）';
+  if(!seen){reset();if(++gone>=3)armed=true;if(armed)say('枠の中にカルテをかざしてください');return}
+  gone=0;
+  if(!armed){if(shotG&&diff(g,shotG)>30)armed=true;return}
+  held++;still=move<=14?still+1:0;
+  if(sp>bestSp){bestSp=sp;best=frame()}
+  say('読み取り中 '+'●'.repeat(Math.min(10,held)));
+  if(still>=3)shoot(frame(),g);else if(held>=10)shoot(best,g)}
+function shoot(c,g){if(!video.videoWidth)return;c=c||frame();shotG=g||grab();
   $('shot').src=c.toDataURL('image/jpeg',.92);$('size').textContent=c.width+'×'+c.height+'　'+(facing==='user'?'インカメ':'背面カメラ');
-  $('shotbox').style.display='block';armed=false;still=0;say('撮影しました（紙をどけると、次が撮れます）')}
+  $('shotbox').style.display='block';armed=false;gone=0;reset();say('撮影しました（紙をどけると、次が撮れます）')}
 async function start(){
   try{if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:3840},height:{ideal:2160}},audio:false});
@@ -60,7 +66,8 @@ async function start(){
   catch(e){say('カメラを使えません（'+e.name+'）。カメラの許可を確かめてください')}}
 $('start').onclick=start;
 $('flip').onclick=()=>{facing=facing==='user'?'environment':'user';$('flip').textContent=facing==='user'?'背面カメラに切替':'インカメに切替';start()};
-$('now').onclick=shoot;
+$('now').onclick=()=>shoot();
+start();
 $('scroll').onclick=()=>$('scroll').classList.toggle('zoom');
 setInterval(tick,200);
 </script></body></html>
